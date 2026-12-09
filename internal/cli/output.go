@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"text/tabwriter"
+	"unicode"
 )
 
 const maxCell = 60
@@ -111,6 +112,13 @@ func cell(v any, limit int) string {
 		b, _ := json.Marshal(t)
 		s = string(b)
 	}
+	// Instance data is untrusted: no terminal escape sequences.
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s)
 	s = strings.Join(strings.Fields(s), " ")
 	if limit > 0 && len([]rune(s)) > limit {
 		s = string([]rune(s)[:limit-1]) + "…"

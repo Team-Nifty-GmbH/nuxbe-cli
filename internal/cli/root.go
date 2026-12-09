@@ -43,7 +43,7 @@ type App struct {
 // builtins never need a catalog of an instance.
 var builtins = map[string]bool{
 	"profiles": true, "login": true, "logout": true, "query": true, "refresh": true,
-	"version": true, "help": true, "completion": true, "__complete": true, "__completeNoDesc": true,
+	"help": true, "completion": true, "__complete": true, "__completeNoDesc": true,
 }
 
 // reserved names a server group must not take.
@@ -90,7 +90,7 @@ func Run(ctx context.Context, app *App, args []string) error {
 			}
 		}
 	} else if !builtins[pre.first] {
-		profiles, err := cfg.Resolve(pre.instance, pre.all)
+		profiles, err := app.resolve(pre.instance, pre.all)
 		if err != nil {
 			return err
 		}
@@ -113,6 +113,16 @@ func Run(ctx context.Context, app *App, args []string) error {
 	return root.ExecuteContext(ctx)
 }
 
+// resolve picks the profiles and refuses to send one NUXBE_TOKEN to several
+// instances.
+func (app *App) resolve(instance string, all bool) ([]string, error) {
+	profiles, err := app.cfg.Resolve(instance, all)
+	if err == nil && len(profiles) > 1 && os.Getenv("NUXBE_TOKEN") != "" {
+		return nil, errors.New("NUXBE_TOKEN works with one instance only, not with --all or several -i profiles")
+	}
+	return profiles, err
+}
+
 type prescanned struct {
 	first, second, instance string
 	all, refresh            bool
@@ -127,7 +137,7 @@ func prescan(args []string) prescanned {
 		switch {
 		case a == "--":
 			i = len(args)
-		case a == "--all":
+		case a == "--all" || a == "--all=true":
 			p.all = true
 		case a == "--refresh":
 			p.refresh = true
@@ -140,6 +150,8 @@ func prescan(args []string) prescanned {
 			p.instance = strings.TrimPrefix(a, "--instance=")
 		case strings.HasPrefix(a, "-i="):
 			p.instance = strings.TrimPrefix(a, "-i=")
+		case strings.HasPrefix(a, "-i") && !strings.HasPrefix(a, "--"):
+			p.instance = strings.TrimPrefix(a, "-i")
 		case strings.HasPrefix(a, "-"):
 			// a flag of the command; its value (if any) may follow and is
 			// taken for a positional below, which only matters for the first two.
@@ -215,10 +227,8 @@ func (app *App) knows(first, second string) bool {
 	}
 	for _, c := range app.catalogs {
 		if first == "action" {
-			if second == "" || c.Action(second) != nil {
-				return true
-			}
-			continue
+			// Unlisted actions still run through the generic fallback.
+			return true
 		}
 		for _, s := range c.Manifest.MCPServers {
 			if groupName(s.Name) != first {
@@ -271,7 +281,7 @@ type result struct {
 // fanOut runs fn for every selected profile in parallel and prints the
 // answers. A single instance prints plain; several print per instance.
 func (app *App) fanOut(ctx context.Context, fn func(ctx context.Context, profile string, cl *api.Client) (json.RawMessage, error)) error {
-	profiles, err := app.cfg.Resolve(app.instance, app.all)
+	profiles, err := app.resolve(app.instance, app.all)
 	if err != nil {
 		return err
 	}

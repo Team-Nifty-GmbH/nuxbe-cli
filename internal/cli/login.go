@@ -93,23 +93,37 @@ func readToken(app *App) (string, error) {
 	return t, nil
 }
 
-// checkToken asks the API whether the token works.
+var httpClient = &http.Client{Timeout: 30 * time.Second}
+
+// checkToken asks the instance whether the token works. The CLI manifest needs
+// no route permission; instances without it fall back to the core endpoint.
 func checkToken(ctx context.Context, base, token string) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(base, "/")+"/api/auth/token/validate", nil)
+	status, err := tokenStatus(ctx, base+"/api/cli/manifest", token)
+	if err == nil && status == http.StatusNotFound {
+		status, err = tokenStatus(ctx, base+"/api/auth/token/validate", token)
+	}
 	if err != nil {
 		return err
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("token rejected by the instance (HTTP %d)", status)
+	}
+	return nil
+}
+
+func tokenStatus(ctx context.Context, u, token string) (int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return 0, err
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := httpClient.Do(req)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("token rejected by the instance (HTTP %d)", resp.StatusCode)
-	}
-	return nil
+	_ = resp.Body.Close()
+	return resp.StatusCode, nil
 }
 
 func randomString(n int) string {
@@ -208,7 +222,7 @@ func postJSON(ctx context.Context, u string, body any, out any) error {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return err
 	}

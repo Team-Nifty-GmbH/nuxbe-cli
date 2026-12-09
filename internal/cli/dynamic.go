@@ -75,7 +75,8 @@ func (app *App) groups() []*cobra.Command {
 				byGroup[g] = map[string]toolEntry{}
 			}
 			for _, t := range c.Tools[s.Name] {
-				if _, ok := byGroup[g][t.Name]; !ok {
+				// The command writes if any selected instance says so.
+				if old, ok := byGroup[g][t.Name]; !ok || (old.tool.Annotations.ReadOnlyHint && !t.Annotations.ReadOnlyHint) {
 					byGroup[g][t.Name] = toolEntry{s.Name, t}
 				}
 			}
@@ -162,7 +163,7 @@ func (app *App) serverPath(profile, server string) string {
 }
 
 func (app *App) previewTool(server, tool string, args map[string]any) error {
-	profiles, err := app.cfg.Resolve(app.instance, app.all)
+	profiles, err := app.resolve(app.instance, app.all)
 	if err != nil {
 		return err
 	}
@@ -223,6 +224,7 @@ func (app *App) actionSubCmd(a catalog.Action) *cobra.Command {
 	}
 	cmd := &cobra.Command{Use: a.Name, Short: short, Args: cobra.NoArgs}
 	fl := addSchemaFlags(cmd, sc)
+	fl.required = nil // the action fills some itself, the server validates
 	cmd.RunE = func(cmd *cobra.Command, _ []string) error {
 		data, err := fl.values(cmd)
 		if err != nil {
@@ -241,6 +243,9 @@ func (app *App) runAction(ctx context.Context, name string, data map[string]any)
 	}
 	err := app.fanOut(ctx, func(ctx context.Context, p string, cl *api.Client) (json.RawMessage, error) {
 		raw, err := cl.Action(ctx, name, data, !app.yes)
+		if err == nil && !app.yes && app.jsonOut {
+			raw, _ = json.Marshal(map[string]any{"preview": true, "result": raw})
+		}
 		var se *api.StatusError
 		if errors.As(err, &se) && se.Status == 422 {
 			return nil, fmt.Errorf("validation failed: %s", strings.TrimSpace(string(se.Body)))

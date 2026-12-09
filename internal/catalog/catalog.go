@@ -82,7 +82,19 @@ func Cached(dir, profile string) *Catalog {
 	if json.Unmarshal(b, &c) != nil {
 		return nil
 	}
+	c.Manifest.MCPServers = validServers(c.Manifest.MCPServers)
 	return &c
+}
+
+// validServers drops endpoints whose path is not a plain path on the instance.
+func validServers(in []Server) []Server {
+	out := in[:0:0]
+	for _, s := range in {
+		if api.ValidPath(s.Path) && s.Name != "" {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 func save(dir, profile string, c *Catalog) error {
@@ -94,11 +106,20 @@ func save(dir, profile string, c *Catalog) error {
 	if err != nil {
 		return err
 	}
-	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	f, err := os.CreateTemp(filepath.Dir(p), "catalog-*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, p)
+	if _, err := f.Write(b); err != nil {
+		_ = f.Close()
+		_ = os.Remove(f.Name())
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(f.Name())
+		return err
+	}
+	return os.Rename(f.Name(), p)
 }
 
 // Load asks the instance with If-None-Match on every call and only downloads
@@ -112,6 +133,7 @@ func Load(ctx context.Context, cl *api.Client, dir, profile string, force bool) 
 	}
 
 	body, newETag, notModified, err := cl.Manifest(ctx, etag)
+	dirty := true
 	switch {
 	case errors.Is(err, api.ErrNoManifest):
 		c = &Catalog{Manifest: Manifest{MCPServers: DefaultServers}}
@@ -124,12 +146,13 @@ func Load(ctx context.Context, cl *api.Client, dir, profile string, force bool) 
 		}
 		return nil, nil, fmt.Errorf("%s: %w", profile, err)
 	case notModified:
-		c = cached
+		c, dirty = cached, false
 	default:
 		c = &Catalog{ETag: newETag, HasManifest: true}
 		if err := json.Unmarshal(body, &c.Manifest); err != nil {
 			return nil, nil, fmt.Errorf("%s: invalid manifest: %w", profile, err)
 		}
+		c.Manifest.MCPServers = validServers(c.Manifest.MCPServers)
 		if cached != nil && cached.Manifest.Hash == c.Manifest.Hash && cached.Manifest.Hash != "" {
 			c.Tools, c.ToolsAt = cached.Tools, cached.ToolsAt
 		}
@@ -138,8 +161,9 @@ func Load(ctx context.Context, cl *api.Client, dir, profile string, force bool) 
 	if force || c.Tools == nil || time.Since(c.ToolsAt) > ToolsTTL {
 		c.Tools = fetchTools(ctx, cl, c.Manifest.MCPServers)
 		c.ToolsAt = time.Now()
+		dirty = true
 	}
-	if cached == nil || c != cached || force {
+	if dirty {
 		if err := save(dir, profile, c); err != nil {
 			return c, fmt.Errorf("%s: cache not written: %w", profile, err), nil
 		}

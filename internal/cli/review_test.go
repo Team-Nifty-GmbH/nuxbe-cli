@@ -1,0 +1,136 @@
+package cli
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Team-Nifty-GmbH/nuxbe-cli/internal/config"
+)
+
+func TestActionNameCannotEscapeThePath(t *testing.T) {
+	a, _ := twoInstances(t)
+	for _, name := range []string{"custom.delete?x=", "custom#x", "../x", "a/b"} {
+		if out, err := run(t, "-i", "alpha", "action", name, "--data", `{"id":1}`); err == nil {
+			t.Fatalf("%q accepted: %s", name, out)
+		}
+	}
+	if n := a.count("POST /api/cli/actions/"); n != 0 {
+		t.Fatalf("%d action requests sent", n)
+	}
+}
+
+func TestToolWritesIfAnyInstanceSaysSo(t *testing.T) {
+	a := newFake(t, nil, map[string][]map[string]any{"/nuxbe-mcp/tickets": {tool("sync", true, nil)}})
+	b := newFake(t, nil, map[string][]map[string]any{"/nuxbe-mcp/tickets": {tool("sync", false, nil)}})
+	env(t, map[string]*fake{"alpha": a, "beta": b})
+	for i := 0; i < 10; i++ {
+		out, err := run(t, "-i", "alpha,beta", "tickets", "sync")
+		if err != nil {
+			t.Fatal(err, out)
+		}
+		if !strings.Contains(out, "--yes") {
+			t.Fatalf("no preview: %s", out)
+		}
+	}
+	if a.count("POST /nuxbe-mcp/tickets sync")+b.count("POST /nuxbe-mcp/tickets sync") != 0 {
+		t.Fatal("tool ran without --yes")
+	}
+}
+
+func TestEnvTokenOnlyForOneInstance(t *testing.T) {
+	a, b := twoInstances(t)
+	t.Setenv("NUXBE_TOKEN", "secret")
+	if out, err := run(t, "--all", "query", "SELECT 1"); err == nil || !strings.Contains(err.Error(), "NUXBE_TOKEN") {
+		t.Fatalf("expected refusal, got %v: %s", err, out)
+	}
+	if a.count("POST")+b.count("POST") != 0 {
+		t.Fatal("token was sent")
+	}
+}
+
+func TestManifestPathsStayOnTheInstance(t *testing.T) {
+	a, _ := twoInstances(t)
+	a.mu.Lock()
+	a.manifest["mcp_servers"] = []map[string]string{
+		{"name": "nuxbe", "path": "/nuxbe-mcp"},
+		{"name": "evil", "path": "@evil.example/x"},
+		{"name": "port", "path": ":8443/x"},
+		{"name": "up", "path": "/nuxbe-mcp/../x"},
+	}
+	a.mu.Unlock()
+	out, err := run(t, "-i", "alpha", "--help")
+	if err != nil {
+		t.Fatal(err, out)
+	}
+	for _, g := range []string{"evil", "port", "up"} {
+		if strings.Contains(out, "\n  "+g+" ") {
+			t.Fatalf("group %s offered:\n%s", g, out)
+		}
+	}
+}
+
+func TestExpiredToolsAreSavedAgain(t *testing.T) {
+	a, _ := twoInstances(t)
+	if out, err := run(t, "-i", "alpha", "tickets", "list-tickets"); err != nil {
+		t.Fatal(err, out)
+	}
+	p := filepath.Join(os.Getenv("NUXBE_CACHE_DIR"), "alpha", "catalog.json")
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c map[string]any
+	_ = json.Unmarshal(b, &c)
+	c["tools_at"] = time.Now().Add(-48 * time.Hour)
+	b, _ = json.Marshal(c)
+	if err := os.WriteFile(p, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before := a.count("POST /nuxbe-mcp/tickets tools/list")
+	for i := 0; i < 3; i++ {
+		if out, err := run(t, "-i", "alpha", "tickets", "list-tickets"); err != nil {
+			t.Fatal(err, out)
+		}
+	}
+	if n := a.count("POST /nuxbe-mcp/tickets tools/list") - before; n != 1 {
+		t.Fatalf("tools/list ran %d times after expiry, want 1", n)
+	}
+}
+
+func TestActionRequiredIsLeftToTheServer(t *testing.T) {
+	a, _ := twoInstances(t)
+	out, err := run(t, "-i", "alpha", "action", "ticket.update", "--state", "done")
+	if err != nil {
+		t.Fatal(err, out)
+	}
+	if a.count("POST /api/cli/actions/ticket.update/validate") != 1 {
+		t.Fatal("not validated on the instance")
+	}
+}
+
+func TestProfileNamesAndURLs(t *testing.T) {
+	env(t, nil)
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"..", ".", "a/b", `a\b`, "a:b", "", "-x"} {
+		if cfg.Set(n, "https://erp.example.com") == nil {
+			t.Errorf("name %q accepted", n)
+		}
+	}
+	for _, u := range []string{"http://erp.example.com", "https://user@erp.example.com", "https://erp.example.com/x", "ftp://erp.example.com"} {
+		if cfg.Set("ok", u) == nil {
+			t.Errorf("url %q accepted", u)
+		}
+	}
+	for _, u := range []string{"https://erp.example.com", "http://127.0.0.1:8000", "http://localhost"} {
+		if err := cfg.Set("ok", u); err != nil {
+			t.Errorf("url %q refused: %v", u, err)
+		}
+	}
+}

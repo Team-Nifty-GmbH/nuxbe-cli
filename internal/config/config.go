@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -17,6 +18,11 @@ import (
 )
 
 const keyringService = "nuxbe-cli"
+
+// Profile names end up in cache paths: no separators, no dots in front.
+var profileName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$`)
+
+func ValidName(name string) bool { return profileName.MatchString(name) }
 
 type Profile struct {
 	URL string `yaml:"url"`
@@ -74,6 +80,11 @@ func Load() (*Config, error) {
 	if c.Profiles == nil {
 		c.Profiles = map[string]Profile{}
 	}
+	for n := range c.Profiles {
+		if !ValidName(n) {
+			return nil, fmt.Errorf("%s: invalid profile name %q", c.path, n)
+		}
+	}
 	return c, nil
 }
 
@@ -99,11 +110,21 @@ func (c *Config) Names() []string {
 
 // Set adds or changes a profile; the first one becomes the default.
 func (c *Config) Set(name, rawURL string) error {
-	if name == "" || strings.ContainsAny(name, " /\\,") {
-		return fmt.Errorf("invalid profile name %q", name)
+	if !ValidName(name) {
+		return fmt.Errorf("invalid profile name %q (letters, digits, - and _)", name)
 	}
 	u, err := url.Parse(strings.TrimRight(rawURL, "/"))
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+	if err != nil || u.Host == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("invalid url %q, expected https://host", rawURL)
+	}
+	switch u.Scheme {
+	case "https":
+	case "http":
+		// Tokens in clear text only to this machine.
+		if h := u.Hostname(); h != "localhost" && h != "127.0.0.1" && h != "::1" {
+			return fmt.Errorf("refusing http for %s, use https", h)
+		}
+	default:
 		return fmt.Errorf("invalid url %q, expected https://host", rawURL)
 	}
 	c.Profiles[name] = Profile{URL: u.String()}
@@ -163,6 +184,12 @@ func Token(profile string) (string, error) {
 		return "", fmt.Errorf("not logged in to %q, run: nuxbe login %s", profile, profile)
 	}
 	return t, err
+}
+
+// HasStoredToken reports whether the keychain holds a token for the profile.
+func HasStoredToken(profile string) bool {
+	_, err := keyring.Get(keyringService, profile)
+	return err == nil
 }
 
 func SetToken(profile, token string) error { return keyring.Set(keyringService, profile, token) }
