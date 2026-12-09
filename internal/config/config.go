@@ -33,6 +33,8 @@ type Config struct {
 	Profiles map[string]Profile `yaml:"profiles"`
 
 	path string
+	// Skipped lists profiles from the file that are no longer accepted.
+	Skipped []string `yaml:"-"`
 }
 
 // Dir is the config directory: $NUXBE_CONFIG_DIR, else ~/.config/nuxbe
@@ -80,9 +82,13 @@ func Load() (*Config, error) {
 	if c.Profiles == nil {
 		c.Profiles = map[string]Profile{}
 	}
-	for n := range c.Profiles {
+	for n, pr := range c.Profiles {
 		if !ValidName(n) {
-			return nil, fmt.Errorf("%s: invalid profile name %q", c.path, n)
+			c.Skipped = append(c.Skipped, fmt.Sprintf("%q: invalid name", n))
+			delete(c.Profiles, n)
+		} else if _, err := checkURL(pr.URL); err != nil {
+			c.Skipped = append(c.Skipped, fmt.Sprintf("%s: %v", n, err))
+			delete(c.Profiles, n)
 		}
 	}
 	return c, nil
@@ -113,25 +119,33 @@ func (c *Config) Set(name, rawURL string) error {
 	if !ValidName(name) {
 		return fmt.Errorf("invalid profile name %q (letters, digits, - and _)", name)
 	}
+	u, err := checkURL(rawURL)
+	if err != nil {
+		return err
+	}
+	c.Profiles[name] = Profile{URL: u}
+	if c.Default == "" {
+		c.Default = name
+	}
+	return nil
+}
+
+func checkURL(rawURL string) (string, error) {
 	u, err := url.Parse(strings.TrimRight(rawURL, "/"))
 	if err != nil || u.Host == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
-		return fmt.Errorf("invalid url %q, expected https://host", rawURL)
+		return "", fmt.Errorf("invalid url %q, expected https://host", rawURL)
 	}
 	switch u.Scheme {
 	case "https":
 	case "http":
 		// Tokens in clear text only to this machine.
 		if h := u.Hostname(); h != "localhost" && h != "127.0.0.1" && h != "::1" {
-			return fmt.Errorf("refusing http for %s, use https", h)
+			return "", fmt.Errorf("refusing http for %s, use https", h)
 		}
 	default:
-		return fmt.Errorf("invalid url %q, expected https://host", rawURL)
+		return "", fmt.Errorf("invalid url %q, expected https://host", rawURL)
 	}
-	c.Profiles[name] = Profile{URL: u.String()}
-	if c.Default == "" {
-		c.Default = name
-	}
-	return nil
+	return u.String(), nil
 }
 
 func (c *Config) Remove(name string) {

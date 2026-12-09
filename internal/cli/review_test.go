@@ -134,3 +134,55 @@ func TestProfileNamesAndURLs(t *testing.T) {
 		}
 	}
 }
+
+func TestFailedToolListMeansPreview(t *testing.T) {
+	a := newFake(t, nil, map[string][]map[string]any{"/nuxbe-mcp/tickets": {tool("sync", true, nil)}})
+	b := newFake(t, nil, map[string][]map[string]any{"/nuxbe-mcp/tickets": {tool("sync", false, nil)}})
+	b.failList = true
+	env(t, map[string]*fake{"alpha": a, "beta": b})
+	out, err := run(t, "-i", "alpha,beta", "tickets", "sync")
+	if err != nil {
+		t.Fatal(err, out)
+	}
+	if b.count("POST /nuxbe-mcp/tickets sync") != 0 || a.count("POST /nuxbe-mcp/tickets sync") != 0 {
+		t.Fatalf("tool ran without --yes: %s", out)
+	}
+	// beta's failure is not cached: the next call asks again.
+	b.failList = false
+	_, _ = run(t, "-i", "beta", "tickets", "sync")
+	if b.count("POST /nuxbe-mcp/tickets tools/list") != 1 {
+		t.Fatal("failed tools/list was cached")
+	}
+}
+
+func TestNoEscapeSequencesReachTheTerminal(t *testing.T) {
+	evil := tool("list-things", true, nil)
+	evil["description"] = "list\x1b]0;pwned\x07 things\x1b[2J"
+	a := newFake(t, nil, map[string][]map[string]any{"/nuxbe-mcp/things": {evil}})
+	env(t, map[string]*fake{"alpha": a})
+	out, err := run(t, "-i", "alpha", "things", "--help")
+	if err != nil {
+		t.Fatal(err, out)
+	}
+	if strings.ContainsAny(out, "\x1b\x07") {
+		t.Fatalf("escape in output: %q", out)
+	}
+}
+
+func TestPrescanMatchesFlagParsing(t *testing.T) {
+	for _, c := range []struct {
+		args            []string
+		first, instance string
+		all             bool
+	}{
+		{[]string{"-ibeta", "tickets"}, "tickets", "beta", false},
+		{[]string{"-yi", "beta", "tickets"}, "tickets", "beta", false},
+		{[]string{"--all=true", "tickets"}, "tickets", "", true},
+		{[]string{"--instance=a,b", "query", "x"}, "query", "a,b", false},
+	} {
+		p := prescan(c.args)
+		if p.first != c.first || p.instance != c.instance || p.all != c.all {
+			t.Errorf("%v: got %+v", c.args, p)
+		}
+	}
+}

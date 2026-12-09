@@ -97,6 +97,23 @@ func rows(w io.Writer, list []any, first []string) error {
 	return tw.Flush()
 }
 
+// safeWriter drops control characters except tab and newline.
+type safeWriter struct{ w io.Writer }
+
+func (s safeWriter) Write(p []byte) (int, error) {
+	out := make([]byte, 0, len(p))
+	for _, b := range p {
+		if (b < 0x20 && b != '\n' && b != '\t') || b == 0x7f {
+			continue
+		}
+		out = append(out, b)
+	}
+	if _, err := s.w.Write(out); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
 func cell(v any, limit int) string {
 	var s string
 	switch t := v.(type) {

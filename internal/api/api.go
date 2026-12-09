@@ -18,7 +18,7 @@ import (
 )
 
 var (
-	actionName = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+	actionName = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9_.-]*$`)
 	mcpPath    = regexp.MustCompile(`^/[A-Za-z0-9/_.-]*$`)
 )
 
@@ -49,7 +49,7 @@ func New(baseURL, token, version string) *Client {
 		Token:     token,
 		UserAgent: "nuxbe-cli/" + version,
 		HTTP: &http.Client{Timeout: 120 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if req.URL.Host != via[0].URL.Host {
+			if req.URL.Host != via[0].URL.Host || req.URL.Scheme != via[0].URL.Scheme || len(via) >= 10 {
 				return http.ErrUseLastResponse
 			}
 			return nil

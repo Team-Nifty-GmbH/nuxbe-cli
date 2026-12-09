@@ -137,7 +137,7 @@ func (app *App) toolCmd(server string, t api.Tool) *cobra.Command {
 		if err != nil {
 			return err
 		}
-		if write && !app.yes {
+		if !app.yes && (write || !app.readOnlyEverywhere(server, t.Name)) {
 			return app.previewTool(server, t.Name, args)
 		}
 		return app.fanOut(cmd.Context(), func(ctx context.Context, p string, cl *api.Client) (json.RawMessage, error) {
@@ -149,6 +149,34 @@ func (app *App) toolCmd(server string, t api.Tool) *cobra.Command {
 		})
 	}
 	return cmd
+}
+
+// readOnlyEverywhere: a tool runs without --yes only if every selected
+// instance's own catalog lists it as read only.
+func (app *App) readOnlyEverywhere(server, tool string) bool {
+	profiles, err := app.resolve(app.instance, app.all)
+	if err != nil {
+		return false
+	}
+	for _, p := range profiles {
+		c := app.catalogs[p]
+		if c == nil {
+			return false
+		}
+		found := false
+		for _, t := range c.Tools[server] {
+			if t.Name == tool {
+				if !t.Annotations.ReadOnlyHint {
+					return false
+				}
+				found = true
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
 }
 
 func (app *App) serverPath(profile, server string) string {
