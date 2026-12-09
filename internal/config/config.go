@@ -1,0 +1,176 @@
+// Package config keeps the instance profiles in ~/.config/nuxbe/config.yaml
+// and their tokens in the system keychain, never in the file.
+package config
+
+import (
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+
+	"github.com/zalando/go-keyring"
+	"gopkg.in/yaml.v3"
+)
+
+const keyringService = "nuxbe-cli"
+
+type Profile struct {
+	URL string `yaml:"url"`
+}
+
+type Config struct {
+	Default  string             `yaml:"default,omitempty"`
+	Profiles map[string]Profile `yaml:"profiles"`
+
+	path string
+}
+
+// Dir is the config directory: $NUXBE_CONFIG_DIR, else ~/.config/nuxbe
+// (%AppData%\nuxbe on Windows).
+func Dir() (string, error) {
+	if d := os.Getenv("NUXBE_CONFIG_DIR"); d != "" {
+		return d, nil
+	}
+	if runtime.GOOS == "windows" {
+		d, err := os.UserConfigDir()
+		return filepath.Join(d, "nuxbe"), err
+	}
+	if d := os.Getenv("XDG_CONFIG_HOME"); d != "" {
+		return filepath.Join(d, "nuxbe"), nil
+	}
+	home, err := os.UserHomeDir()
+	return filepath.Join(home, ".config", "nuxbe"), err
+}
+
+// CacheDir holds the cached manifests: $NUXBE_CACHE_DIR, else the user cache dir.
+func CacheDir() (string, error) {
+	if d := os.Getenv("NUXBE_CACHE_DIR"); d != "" {
+		return d, nil
+	}
+	d, err := os.UserCacheDir()
+	return filepath.Join(d, "nuxbe"), err
+}
+
+func Load() (*Config, error) {
+	dir, err := Dir()
+	if err != nil {
+		return nil, err
+	}
+	c := &Config{Profiles: map[string]Profile{}, path: filepath.Join(dir, "config.yaml")}
+	b, err := os.ReadFile(c.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return c, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := yaml.Unmarshal(b, c); err != nil {
+		return nil, fmt.Errorf("%s: %w", c.path, err)
+	}
+	if c.Profiles == nil {
+		c.Profiles = map[string]Profile{}
+	}
+	return c, nil
+}
+
+func (c *Config) Save() error {
+	if err := os.MkdirAll(filepath.Dir(c.path), 0o700); err != nil {
+		return err
+	}
+	b, err := yaml.Marshal(c)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(c.path, b, 0o600)
+}
+
+func (c *Config) Names() []string {
+	names := make([]string, 0, len(c.Profiles))
+	for n := range c.Profiles {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// Set adds or changes a profile; the first one becomes the default.
+func (c *Config) Set(name, rawURL string) error {
+	if name == "" || strings.ContainsAny(name, " /\\,") {
+		return fmt.Errorf("invalid profile name %q", name)
+	}
+	u, err := url.Parse(strings.TrimRight(rawURL, "/"))
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return fmt.Errorf("invalid url %q, expected https://host", rawURL)
+	}
+	c.Profiles[name] = Profile{URL: u.String()}
+	if c.Default == "" {
+		c.Default = name
+	}
+	return nil
+}
+
+func (c *Config) Remove(name string) {
+	delete(c.Profiles, name)
+	if c.Default == name {
+		c.Default = ""
+		if names := c.Names(); len(names) > 0 {
+			c.Default = names[0]
+		}
+	}
+}
+
+// Resolve picks the profiles a command runs against: all of them, the named
+// ones (comma separated) or the default.
+func (c *Config) Resolve(instance string, all bool) ([]string, error) {
+	if all {
+		if len(c.Profiles) == 0 {
+			return nil, errors.New("no profiles, run: nuxbe login <profile> --url https://<host>")
+		}
+		return c.Names(), nil
+	}
+	if instance == "" {
+		instance = os.Getenv("NUXBE_INSTANCE")
+	}
+	if instance == "" {
+		instance = c.Default
+	}
+	if instance == "" {
+		return nil, errors.New("no default profile, run: nuxbe login <profile> --url https://<host>")
+	}
+	var out []string
+	for _, n := range strings.Split(instance, ",") {
+		n = strings.TrimSpace(n)
+		if _, ok := c.Profiles[n]; !ok {
+			return nil, fmt.Errorf("unknown profile %q (see: nuxbe profiles)", n)
+		}
+		out = append(out, n)
+	}
+	return out, nil
+}
+
+// Token reads the token of a profile. NUXBE_TOKEN wins, for CI and agents
+// without a keychain.
+func Token(profile string) (string, error) {
+	if t := os.Getenv("NUXBE_TOKEN"); t != "" {
+		return t, nil
+	}
+	t, err := keyring.Get(keyringService, profile)
+	if errors.Is(err, keyring.ErrNotFound) {
+		return "", fmt.Errorf("not logged in to %q, run: nuxbe login %s", profile, profile)
+	}
+	return t, err
+}
+
+func SetToken(profile, token string) error { return keyring.Set(keyringService, profile, token) }
+
+func DeleteToken(profile string) error {
+	err := keyring.Delete(keyringService, profile)
+	if errors.Is(err, keyring.ErrNotFound) {
+		return nil
+	}
+	return err
+}

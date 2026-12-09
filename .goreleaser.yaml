@@ -1,0 +1,51 @@
+version: 2
+
+project_name: nuxbe
+
+builds:
+  - id: nuxbe
+    main: ./cmd/nuxbe
+    binary: nuxbe
+    env:
+      - CGO_ENABLED=0
+    goos: [darwin, linux, windows]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+
+archives:
+  - id: nuxbe
+    name_template: "nuxbe_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files:
+      - README.md
+      - LICENSE
+
+nfpms:
+  - id: nuxbe
+    package_name: nuxbe
+    file_name_template: "nuxbe_{{ .Version }}_{{ .Arch }}"
+    formats: [deb]
+    vendor: Team Nifty GmbH
+    homepage: https://github.com/Team-Nifty-GmbH/nuxbe-cli
+    maintainer: Team Nifty GmbH <info@team-nifty.com>
+    description: Command line for nuxbe / Flux ERP instances
+    license: MIT
+    section: utils
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  use: github
+  sort: asc
+
+release:
+  github:
+    owner: Team-Nifty-GmbH
+    name: nuxbe-cli
+  prerelease: auto

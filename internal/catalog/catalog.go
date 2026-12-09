@@ -1,0 +1,171 @@
+// Package catalog holds what one instance offers: the actions of its manifest
+// and the tools of its MCP endpoints, cached per profile.
+package catalog
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/Team-Nifty-GmbH/nuxbe-cli/internal/api"
+)
+
+// ToolsTTL: tools/list has no ETag, so tools are fetched again when the
+// manifest changes, on refresh, or after this long.
+const ToolsTTL = 24 * time.Hour
+
+type Action struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description,omitempty"`
+	Models      []string        `json:"models,omitempty"`
+	Permission  *string         `json:"permission,omitempty"`
+	Class       string          `json:"class,omitempty"`
+	Schema      json.RawMessage `json:"schema,omitempty"`
+}
+
+type Server struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+}
+
+type Manifest struct {
+	ManifestVersion int      `json:"manifest_version"`
+	Hash            string   `json:"hash"`
+	FluxVersion     *string  `json:"flux_version"`
+	Actions         []Action `json:"actions"`
+	MCPServers      []Server `json:"mcp_servers"`
+}
+
+type Catalog struct {
+	ETag        string                `json:"etag,omitempty"`
+	HasManifest bool                  `json:"has_manifest"`
+	Manifest    Manifest              `json:"manifest"`
+	Tools       map[string][]api.Tool `json:"tools"` // by server name
+	ToolsAt     time.Time             `json:"tools_at"`
+}
+
+// DefaultServers is what an instance without the manifest package is asked for.
+var DefaultServers = []Server{{Name: "nuxbe", Path: "/nuxbe-mcp"}}
+
+func (c *Catalog) Action(name string) *Action {
+	for i := range c.Manifest.Actions {
+		if c.Manifest.Actions[i].Name == name {
+			return &c.Manifest.Actions[i]
+		}
+	}
+	return nil
+}
+
+func (c *Catalog) Server(name string) *Server {
+	for i := range c.Manifest.MCPServers {
+		if c.Manifest.MCPServers[i].Name == name {
+			return &c.Manifest.MCPServers[i]
+		}
+	}
+	return nil
+}
+
+func path(dir, profile string) string { return filepath.Join(dir, profile, "catalog.json") }
+
+// Cached reads the cache without asking the instance; nil when there is none.
+func Cached(dir, profile string) *Catalog {
+	b, err := os.ReadFile(path(dir, profile))
+	if err != nil {
+		return nil
+	}
+	var c Catalog
+	if json.Unmarshal(b, &c) != nil {
+		return nil
+	}
+	return &c
+}
+
+func save(dir, profile string, c *Catalog) error {
+	p := path(dir, profile)
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return err
+	}
+	b, err := json.Marshal(c)
+	if err != nil {
+		return err
+	}
+	tmp := p + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, p)
+}
+
+// Load asks the instance with If-None-Match on every call and only downloads
+// what changed. force drops the ETag and refetches the tools. When the
+// instance cannot be reached, the cache is returned with the error as warning.
+func Load(ctx context.Context, cl *api.Client, dir, profile string, force bool) (c *Catalog, warning error, err error) {
+	cached := Cached(dir, profile)
+	etag := ""
+	if cached != nil && !force {
+		etag = cached.ETag
+	}
+
+	body, newETag, notModified, err := cl.Manifest(ctx, etag)
+	switch {
+	case errors.Is(err, api.ErrNoManifest):
+		c = &Catalog{Manifest: Manifest{MCPServers: DefaultServers}}
+		if cached != nil && !cached.HasManifest {
+			c.Tools, c.ToolsAt = cached.Tools, cached.ToolsAt
+		}
+	case err != nil:
+		if cached != nil {
+			return cached, fmt.Errorf("%s: using cached commands: %w", profile, err), nil
+		}
+		return nil, nil, fmt.Errorf("%s: %w", profile, err)
+	case notModified:
+		c = cached
+	default:
+		c = &Catalog{ETag: newETag, HasManifest: true}
+		if err := json.Unmarshal(body, &c.Manifest); err != nil {
+			return nil, nil, fmt.Errorf("%s: invalid manifest: %w", profile, err)
+		}
+		if cached != nil && cached.Manifest.Hash == c.Manifest.Hash && cached.Manifest.Hash != "" {
+			c.Tools, c.ToolsAt = cached.Tools, cached.ToolsAt
+		}
+	}
+
+	if force || c.Tools == nil || time.Since(c.ToolsAt) > ToolsTTL {
+		c.Tools = fetchTools(ctx, cl, c.Manifest.MCPServers)
+		c.ToolsAt = time.Now()
+	}
+	if cached == nil || c != cached || force {
+		if err := save(dir, profile, c); err != nil {
+			return c, fmt.Errorf("%s: cache not written: %w", profile, err), nil
+		}
+	}
+	return c, nil, nil
+}
+
+// fetchTools lists the tools of every server in parallel. A server that
+// refuses (MCP switched off, no permission) simply offers nothing.
+func fetchTools(ctx context.Context, cl *api.Client, servers []Server) map[string][]api.Tool {
+	out := map[string][]api.Tool{}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for _, s := range servers {
+		wg.Add(1)
+		go func(s Server) {
+			defer wg.Done()
+			tools, err := cl.ListTools(ctx, s.Path)
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			out[s.Name] = tools
+			mu.Unlock()
+		}(s)
+	}
+	wg.Wait()
+	return out
+}
