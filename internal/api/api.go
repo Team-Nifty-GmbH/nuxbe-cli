@@ -220,10 +220,6 @@ func lastSSEData(b []byte) []byte {
 }
 
 func (c *Client) ListTools(ctx context.Context, path string) ([]Tool, error) {
-	var res struct {
-		Tools      []Tool `json:"tools"`
-		NextCursor string `json:"nextCursor"`
-	}
 	var all []Tool
 	cursor := ""
 	for page := 0; page < 100; page++ {
@@ -231,7 +227,12 @@ func (c *Client) ListTools(ctx context.Context, path string) ([]Tool, error) {
 		if cursor != "" {
 			params = map[string]string{"cursor": cursor}
 		}
-		res.NextCursor = ""
+		// A fresh value per page: decoding into the previous one would reuse
+		// the RawMessage buffers that all still points at.
+		var res struct {
+			Tools      []Tool `json:"tools"`
+			NextCursor string `json:"nextCursor"`
+		}
 		if err := c.rpc(ctx, path, "tools/list", params, &res); err != nil {
 			return nil, err
 		}
