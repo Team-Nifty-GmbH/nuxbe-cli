@@ -68,7 +68,7 @@ func Run(ctx context.Context, app *App, args []string) error {
 	}
 	// Descriptions, errors and results come from the instance: no terminal
 	// escape sequences reach the screen.
-	app.Out, app.Err = safeWriter{app.Out}, safeWriter{app.Err}
+	app.Out, app.Err = &safeWriter{w: app.Out}, &safeWriter{w: app.Err}
 	if app.OpenBrowser == nil {
 		app.OpenBrowser = openBrowser
 	}

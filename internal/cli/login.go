@@ -98,6 +98,7 @@ var httpClient = &http.Client{Timeout: 30 * time.Second}
 // checkToken asks the instance whether the token works. The CLI manifest needs
 // no route permission; instances without it fall back to the core endpoint.
 func checkToken(ctx context.Context, base, token string) error {
+	base = strings.TrimRight(base, "/")
 	status, err := tokenStatus(ctx, base+"/api/cli/manifest", token)
 	if err == nil && status == http.StatusNotFound {
 		status, err = tokenStatus(ctx, base+"/api/auth/token/validate", token)

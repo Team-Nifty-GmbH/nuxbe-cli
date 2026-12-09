@@ -186,3 +186,47 @@ func TestPrescanMatchesFlagParsing(t *testing.T) {
 		}
 	}
 }
+
+func TestSafeWriterDropsC1AcrossWrites(t *testing.T) {
+	var b strings.Builder
+	w := &safeWriter{w: &b}
+	_, _ = w.Write([]byte("a\xc2"))
+	_, _ = w.Write([]byte("\x9b2Jb ü \xc2\xa9\n"))
+	if got := b.String(); got != "a2Jb ü ©\n" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestToolPreviewIsJSON(t *testing.T) {
+	twoInstances(t)
+	out, err := run(t, "-i", "alpha", "--json", "tickets", "close-ticket", "--id", "3")
+	if err != nil {
+		t.Fatal(err, out)
+	}
+	var v map[string]any
+	if json.Unmarshal([]byte(out), &v) != nil || v["preview"] != true {
+		t.Fatalf("not a JSON preview: %s", out)
+	}
+}
+
+func TestSkippedProfilesStayInTheFile(t *testing.T) {
+	env(t, nil)
+	p := filepath.Join(os.Getenv("NUXBE_CONFIG_DIR"), "config.yaml")
+	if err := os.WriteFile(p, []byte("default: old\nprofiles:\n  old:\n    url: http://erp.example.com\n  good:\n    url: https://erp.example.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Skipped) != 1 || cfg.Default != "" {
+		t.Fatalf("skipped %v default %q", cfg.Skipped, cfg.Default)
+	}
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(p)
+	if !strings.Contains(string(b), "http://erp.example.com") {
+		t.Fatalf("skipped profile lost:\n%s", b)
+	}
+}

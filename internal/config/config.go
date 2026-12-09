@@ -35,6 +35,7 @@ type Config struct {
 	path string
 	// Skipped lists profiles from the file that are no longer accepted.
 	Skipped []string `yaml:"-"`
+	skipped map[string]Profile
 }
 
 // Dir is the config directory: $NUXBE_CONFIG_DIR, else ~/.config/nuxbe
@@ -83,12 +84,23 @@ func Load() (*Config, error) {
 		c.Profiles = map[string]Profile{}
 	}
 	for n, pr := range c.Profiles {
+		var why string
 		if !ValidName(n) {
-			c.Skipped = append(c.Skipped, fmt.Sprintf("%q: invalid name", n))
-			delete(c.Profiles, n)
+			why = fmt.Sprintf("%q: invalid name", n)
 		} else if _, err := checkURL(pr.URL); err != nil {
-			c.Skipped = append(c.Skipped, fmt.Sprintf("%s: %v", n, err))
-			delete(c.Profiles, n)
+			why = fmt.Sprintf("%s: %v", n, err)
+		} else {
+			continue
+		}
+		// Kept in the file, so the user can fix it by hand.
+		c.Skipped = append(c.Skipped, why)
+		if c.skipped == nil {
+			c.skipped = map[string]Profile{}
+		}
+		c.skipped[n] = pr
+		delete(c.Profiles, n)
+		if c.Default == n {
+			c.Default = ""
 		}
 	}
 	return c, nil
@@ -98,7 +110,15 @@ func (c *Config) Save() error {
 	if err := os.MkdirAll(filepath.Dir(c.path), 0o700); err != nil {
 		return err
 	}
-	b, err := yaml.Marshal(c)
+	out := *c
+	out.Profiles = map[string]Profile{}
+	for n, pr := range c.skipped {
+		out.Profiles[n] = pr
+	}
+	for n, pr := range c.Profiles {
+		out.Profiles[n] = pr
+	}
+	b, err := yaml.Marshal(&out)
 	if err != nil {
 		return err
 	}

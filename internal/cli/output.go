@@ -97,13 +97,28 @@ func rows(w io.Writer, list []any, first []string) error {
 	return tw.Flush()
 }
 
-// safeWriter drops control characters except tab and newline.
-type safeWriter struct{ w io.Writer }
+// safeWriter drops control characters except tab and newline: C0, DEL and
+// the UTF-8 encoded C1 range (U+0080 to U+009F), also across writes.
+type safeWriter struct {
+	w       io.Writer
+	pending bool // last byte was 0xC2
+}
 
-func (s safeWriter) Write(p []byte) (int, error) {
+func (s *safeWriter) Write(p []byte) (int, error) {
 	out := make([]byte, 0, len(p))
 	for _, b := range p {
-		if (b < 0x20 && b != '\n' && b != '\t') || b == 0x7f {
+		if s.pending {
+			s.pending = false
+			if b >= 0x80 && b <= 0x9f {
+				continue
+			}
+			out = append(out, 0xc2)
+		}
+		switch {
+		case b == 0xc2:
+			s.pending = true
+			continue
+		case (b < 0x20 && b != '\n' && b != '\t') || b == 0x7f:
 			continue
 		}
 		out = append(out, b)

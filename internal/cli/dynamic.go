@@ -195,6 +195,9 @@ func (app *App) previewTool(server, tool string, args map[string]any) error {
 	if err != nil {
 		return err
 	}
+	if app.jsonOut {
+		return printJSON(app.Out, map[string]any{"preview": true, "tool": groupName(server) + " " + tool, "instances": profiles, "arguments": args})
+	}
 	b, _ := json.MarshalIndent(args, "", "  ")
 	fmt.Fprintf(app.Out, "Preview, nothing was sent.\n\nTool:      %s %s\nInstances: %s\nArguments: %s\n\nRun again with --yes to execute.\n",
 		groupName(server), tool, strings.Join(profiles, ", "), b)
