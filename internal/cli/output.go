@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"text/tabwriter"
+	"unicode"
 )
 
 const maxCell = 60
@@ -96,6 +97,38 @@ func rows(w io.Writer, list []any, first []string) error {
 	return tw.Flush()
 }
 
+// safeWriter drops control characters except tab and newline: C0, DEL and
+// the UTF-8 encoded C1 range (U+0080 to U+009F), also across writes.
+type safeWriter struct {
+	w       io.Writer
+	pending bool // last byte was 0xC2
+}
+
+func (s *safeWriter) Write(p []byte) (int, error) {
+	out := make([]byte, 0, len(p))
+	for _, b := range p {
+		if s.pending {
+			s.pending = false
+			if b >= 0x80 && b <= 0x9f {
+				continue
+			}
+			out = append(out, 0xc2)
+		}
+		switch {
+		case b == 0xc2:
+			s.pending = true
+			continue
+		case (b < 0x20 && b != '\n' && b != '\t') || b == 0x7f:
+			continue
+		}
+		out = append(out, b)
+	}
+	if _, err := s.w.Write(out); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
 func cell(v any, limit int) string {
 	var s string
 	switch t := v.(type) {
@@ -111,6 +144,13 @@ func cell(v any, limit int) string {
 		b, _ := json.Marshal(t)
 		s = string(b)
 	}
+	// Instance data is untrusted: no terminal escape sequences.
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s)
 	s = strings.Join(strings.Fields(s), " ")
 	if limit > 0 && len([]rune(s)) > limit {
 		s = string([]rune(s)[:limit-1]) + "…"

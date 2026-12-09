@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -18,6 +19,11 @@ import (
 
 const keyringService = "nuxbe-cli"
 
+// Profile names end up in cache paths: no separators, no dots in front.
+var profileName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$`)
+
+func ValidName(name string) bool { return profileName.MatchString(name) }
+
 type Profile struct {
 	URL string `yaml:"url"`
 }
@@ -27,6 +33,9 @@ type Config struct {
 	Profiles map[string]Profile `yaml:"profiles"`
 
 	path string
+	// Skipped lists profiles from the file that are no longer accepted.
+	Skipped []string `yaml:"-"`
+	skipped map[string]Profile
 }
 
 // Dir is the config directory: $NUXBE_CONFIG_DIR, else ~/.config/nuxbe
@@ -74,6 +83,26 @@ func Load() (*Config, error) {
 	if c.Profiles == nil {
 		c.Profiles = map[string]Profile{}
 	}
+	for n, pr := range c.Profiles {
+		var why string
+		if !ValidName(n) {
+			why = fmt.Sprintf("%q: invalid name", n)
+		} else if _, err := checkURL(pr.URL); err != nil {
+			why = fmt.Sprintf("%s: %v", n, err)
+		} else {
+			continue
+		}
+		// Kept in the file, so the user can fix it by hand.
+		c.Skipped = append(c.Skipped, why)
+		if c.skipped == nil {
+			c.skipped = map[string]Profile{}
+		}
+		c.skipped[n] = pr
+		delete(c.Profiles, n)
+		if c.Default == n {
+			c.Default = ""
+		}
+	}
 	return c, nil
 }
 
@@ -81,7 +110,15 @@ func (c *Config) Save() error {
 	if err := os.MkdirAll(filepath.Dir(c.path), 0o700); err != nil {
 		return err
 	}
-	b, err := yaml.Marshal(c)
+	out := *c
+	out.Profiles = map[string]Profile{}
+	for n, pr := range c.skipped {
+		out.Profiles[n] = pr
+	}
+	for n, pr := range c.Profiles {
+		out.Profiles[n] = pr
+	}
+	b, err := yaml.Marshal(&out)
 	if err != nil {
 		return err
 	}
@@ -99,18 +136,36 @@ func (c *Config) Names() []string {
 
 // Set adds or changes a profile; the first one becomes the default.
 func (c *Config) Set(name, rawURL string) error {
-	if name == "" || strings.ContainsAny(name, " /\\,") {
-		return fmt.Errorf("invalid profile name %q", name)
+	if !ValidName(name) {
+		return fmt.Errorf("invalid profile name %q (letters, digits, - and _)", name)
 	}
-	u, err := url.Parse(strings.TrimRight(rawURL, "/"))
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-		return fmt.Errorf("invalid url %q, expected https://host", rawURL)
+	u, err := checkURL(rawURL)
+	if err != nil {
+		return err
 	}
-	c.Profiles[name] = Profile{URL: u.String()}
+	c.Profiles[name] = Profile{URL: u}
 	if c.Default == "" {
 		c.Default = name
 	}
 	return nil
+}
+
+func checkURL(rawURL string) (string, error) {
+	u, err := url.Parse(strings.TrimRight(rawURL, "/"))
+	if err != nil || u.Host == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+		return "", fmt.Errorf("invalid url %q, expected https://host", rawURL)
+	}
+	switch u.Scheme {
+	case "https":
+	case "http":
+		// Tokens in clear text only to this machine.
+		if h := u.Hostname(); h != "localhost" && h != "127.0.0.1" && h != "::1" {
+			return "", fmt.Errorf("refusing http for %s, use https", h)
+		}
+	default:
+		return "", fmt.Errorf("invalid url %q, expected https://host", rawURL)
+	}
+	return u.String(), nil
 }
 
 func (c *Config) Remove(name string) {
@@ -163,6 +218,12 @@ func Token(profile string) (string, error) {
 		return "", fmt.Errorf("not logged in to %q, run: nuxbe login %s", profile, profile)
 	}
 	return t, err
+}
+
+// HasStoredToken reports whether the keychain holds a token for the profile.
+func HasStoredToken(profile string) bool {
+	_, err := keyring.Get(keyringService, profile)
+	return err == nil
 }
 
 func SetToken(profile, token string) error { return keyring.Set(keyringService, profile, token) }

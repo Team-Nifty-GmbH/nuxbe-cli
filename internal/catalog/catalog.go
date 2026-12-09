@@ -82,7 +82,19 @@ func Cached(dir, profile string) *Catalog {
 	if json.Unmarshal(b, &c) != nil {
 		return nil
 	}
+	c.Manifest.MCPServers = validServers(c.Manifest.MCPServers)
 	return &c
+}
+
+// validServers drops endpoints whose path is not a plain path on the instance.
+func validServers(in []Server) []Server {
+	out := in[:0:0]
+	for _, s := range in {
+		if api.ValidPath(s.Path) && s.Name != "" {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 func save(dir, profile string, c *Catalog) error {
@@ -94,11 +106,20 @@ func save(dir, profile string, c *Catalog) error {
 	if err != nil {
 		return err
 	}
-	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	f, err := os.CreateTemp(filepath.Dir(p), "catalog-*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, p)
+	if _, err := f.Write(b); err != nil {
+		_ = f.Close()
+		_ = os.Remove(f.Name())
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(f.Name())
+		return err
+	}
+	return os.Rename(f.Name(), p)
 }
 
 // Load asks the instance with If-None-Match on every call and only downloads
@@ -112,6 +133,7 @@ func Load(ctx context.Context, cl *api.Client, dir, profile string, force bool) 
 	}
 
 	body, newETag, notModified, err := cl.Manifest(ctx, etag)
+	dirty := true
 	switch {
 	case errors.Is(err, api.ErrNoManifest):
 		c = &Catalog{Manifest: Manifest{MCPServers: DefaultServers}}
@@ -123,23 +145,37 @@ func Load(ctx context.Context, cl *api.Client, dir, profile string, force bool) 
 			return cached, fmt.Errorf("%s: using cached commands: %w", profile, err), nil
 		}
 		return nil, nil, fmt.Errorf("%s: %w", profile, err)
+	case notModified && cached != nil:
+		c, dirty = cached, false
 	case notModified:
-		c = cached
+		return nil, nil, fmt.Errorf("%s: 304 without a cached manifest", profile)
 	default:
 		c = &Catalog{ETag: newETag, HasManifest: true}
 		if err := json.Unmarshal(body, &c.Manifest); err != nil {
 			return nil, nil, fmt.Errorf("%s: invalid manifest: %w", profile, err)
 		}
+		c.Manifest.MCPServers = validServers(c.Manifest.MCPServers)
 		if cached != nil && cached.Manifest.Hash == c.Manifest.Hash && cached.Manifest.Hash != "" {
 			c.Tools, c.ToolsAt = cached.Tools, cached.ToolsAt
 		}
 	}
 
 	if force || c.Tools == nil || time.Since(c.ToolsAt) > ToolsTTL {
-		c.Tools = fetchTools(ctx, cl, c.Manifest.MCPServers)
-		c.ToolsAt = time.Now()
+		old := c.Tools
+		tools, failed := fetchTools(ctx, cl, c.Manifest.MCPServers)
+		for _, name := range failed {
+			// Keep what we knew and try again on the next call.
+			if t, ok := old[name]; ok {
+				tools[name] = t
+			}
+		}
+		c.Tools = tools
+		if len(failed) == 0 {
+			c.ToolsAt = time.Now()
+		}
+		dirty = true
 	}
-	if cached == nil || c != cached || force {
+	if dirty {
 		if err := save(dir, profile, c); err != nil {
 			return c, fmt.Errorf("%s: cache not written: %w", profile, err), nil
 		}
@@ -148,9 +184,10 @@ func Load(ctx context.Context, cl *api.Client, dir, profile string, force bool) 
 }
 
 // fetchTools lists the tools of every server in parallel. A server that
-// refuses (MCP switched off, no permission) simply offers nothing.
-func fetchTools(ctx context.Context, cl *api.Client, servers []Server) map[string][]api.Tool {
-	out := map[string][]api.Tool{}
+// refuses (MCP switched off, no permission) simply offers nothing; any other
+// error is reported in failed, so the caller does not cache an empty list.
+func fetchTools(ctx context.Context, cl *api.Client, servers []Server) (out map[string][]api.Tool, failed []string) {
+	out = map[string][]api.Tool{}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	for _, s := range servers {
@@ -159,6 +196,12 @@ func fetchTools(ctx context.Context, cl *api.Client, servers []Server) map[strin
 			defer wg.Done()
 			tools, err := cl.ListTools(ctx, s.Path)
 			if err != nil {
+				var se *api.StatusError
+				if !errors.As(err, &se) || (se.Status != 401 && se.Status != 403 && se.Status != 404) {
+					mu.Lock()
+					failed = append(failed, s.Name)
+					mu.Unlock()
+				}
 				return
 			}
 			mu.Lock()
@@ -167,5 +210,5 @@ func fetchTools(ctx context.Context, cl *api.Client, servers []Server) map[strin
 		}(s)
 	}
 	wg.Wait()
-	return out
+	return out, failed
 }

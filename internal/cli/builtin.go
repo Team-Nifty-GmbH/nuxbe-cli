@@ -28,8 +28,7 @@ func (app *App) profilesCmd() *cobra.Command {
 			}
 			var list []row
 			for _, n := range app.cfg.Names() {
-				_, err := config.Token(n)
-				list = append(list, row{n, app.cfg.Profiles[n].URL, n == app.cfg.Default, err == nil})
+				list = append(list, row{n, app.cfg.Profiles[n].URL, n == app.cfg.Default, config.HasStoredToken(n)})
 			}
 			if app.jsonOut {
 				if list == nil {
@@ -102,7 +101,7 @@ func (app *App) refreshCmd() *cobra.Command {
 		Short: "Reload the commands of the instance(s)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			profiles, err := app.cfg.Resolve(app.instance, app.all)
+			profiles, err := app.resolve(app.instance, app.all)
 			if err != nil {
 				return err
 			}

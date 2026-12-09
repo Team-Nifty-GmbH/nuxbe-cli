@@ -27,6 +27,7 @@ type fake struct {
 	tools    map[string][]map[string]any // MCP path -> tools
 	calls    []string                    // "METHOD path [tool]"
 	lastBody map[string]any
+	failList bool // tools/list answers 500
 	srv      *httptest.Server
 }
 
@@ -105,6 +106,10 @@ func (f *fake) serve(w http.ResponseWriter, r *http.Request) {
 		id := body["id"]
 		switch method {
 		case "tools/list":
+			if f.failList {
+				w.WriteHeader(500)
+				return
+			}
 			f.calls = append(f.calls, call+" tools/list")
 			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"tools": f.tools[r.URL.Path]}})
 		case "tools/call":

@@ -10,10 +10,26 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"time"
 )
+
+var (
+	actionName = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+	mcpPath    = regexp.MustCompile(`^/[A-Za-z0-9/_.-]*$`)
+)
+
+// ValidActionName: action names go into the URL path, nothing else may.
+func ValidActionName(s string) bool { return actionName.MatchString(s) && s != "." && s != ".." }
+
+// ValidPath accepts only plain absolute paths on the instance itself, so a
+// manifest cannot point requests (and the token) at another host.
+func ValidPath(s string) bool {
+	return mcpPath.MatchString(s) && !strings.Contains(s, "//") && !strings.Contains(s, "..")
+}
 
 // ErrNoManifest means the instance does not have nuxbe-cli-manifest installed.
 var ErrNoManifest = errors.New("instance has no /api/cli/manifest (package team-nifty-gmbh/nuxbe-cli-manifest missing)")
@@ -32,7 +48,12 @@ func New(baseURL, token, version string) *Client {
 		BaseURL:   strings.TrimRight(baseURL, "/"),
 		Token:     token,
 		UserAgent: "nuxbe-cli/" + version,
-		HTTP:      &http.Client{Timeout: 120 * time.Second},
+		HTTP: &http.Client{Timeout: 120 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if req.URL.Host != via[0].URL.Host || req.URL.Scheme != via[0].URL.Scheme || len(via) >= 10 {
+				return http.ErrUseLastResponse
+			}
+			return nil
+		}},
 	}
 }
 
@@ -63,6 +84,9 @@ func (e *StatusError) Error() string {
 }
 
 func (c *Client) do(ctx context.Context, method, path string, body any, header http.Header) (*http.Response, []byte, error) {
+	if !ValidPath(path) {
+		return nil, nil, fmt.Errorf("refusing path %q", path)
+	}
 	var r io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -119,7 +143,10 @@ func (c *Client) Manifest(ctx context.Context, etag string) (body []byte, newETa
 
 // Action runs (or with validateOnly only validates) a Flux action.
 func (c *Client) Action(ctx context.Context, name string, data map[string]any, validateOnly bool) (json.RawMessage, error) {
-	path := "/api/cli/actions/" + name
+	if !ValidActionName(name) {
+		return nil, fmt.Errorf("invalid action name %q", name)
+	}
+	path := "/api/cli/actions/" + url.PathEscape(name)
 	if validateOnly {
 		path += "/validate"
 	}
@@ -199,7 +226,7 @@ func (c *Client) ListTools(ctx context.Context, path string) ([]Tool, error) {
 	}
 	var all []Tool
 	cursor := ""
-	for {
+	for page := 0; page < 100; page++ {
 		var params any
 		if cursor != "" {
 			params = map[string]string{"cursor": cursor}
@@ -214,6 +241,7 @@ func (c *Client) ListTools(ctx context.Context, path string) ([]Tool, error) {
 		}
 		cursor = res.NextCursor
 	}
+	return all, nil
 }
 
 // CallTool runs an MCP tool. A text result that holds JSON comes back as that
