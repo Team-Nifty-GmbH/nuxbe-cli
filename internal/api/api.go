@@ -18,12 +18,12 @@ import (
 )
 
 var (
-	actionName = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9_.-]*$`)
+	actionName = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
 	mcpPath    = regexp.MustCompile(`^/[A-Za-z0-9/_.-]*$`)
 )
 
 // ValidActionName: action names go into the URL path, nothing else may.
-func ValidActionName(s string) bool { return actionName.MatchString(s) }
+func ValidActionName(s string) bool { return actionName.MatchString(s) && s != "." && s != ".." }
 
 // ValidPath accepts only plain absolute paths on the instance itself, so a
 // manifest cannot point requests (and the token) at another host.
