@@ -243,8 +243,8 @@ func (app *App) knows(first, second string) bool {
 func (app *App) root() *cobra.Command {
 	root := &cobra.Command{
 		Use:           "nuxbe",
-		Short:         "Command line for nuxbe / Flux ERP instances",
-		Long:          "Command line for nuxbe / Flux ERP instances.\n\nBesides the fixed commands, every instance brings its own: one group per MCP endpoint\n(tools) and its actions (nuxbe action <name>). They are read from the instance and cached.",
+		Short:         "Command line for nuxbe instances",
+		Long:          "Command line for nuxbe instances.\n\nBesides the fixed commands, every instance brings its own: one group per MCP endpoint\n(tools) and its actions (nuxbe action <name>). They are read from the instance and cached.",
 		Version:       app.Version,
 		SilenceUsage:  true,
 		SilenceErrors: true,

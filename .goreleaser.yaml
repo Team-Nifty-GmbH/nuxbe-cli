@@ -33,7 +33,7 @@ nfpms:
     vendor: Team Nifty GmbH
     homepage: https://github.com/Team-Nifty-GmbH/nuxbe-cli
     maintainer: Team Nifty GmbH <info@team-nifty.com>
-    description: Command line for nuxbe / Flux ERP instances
+    description: Command line for nuxbe instances
     license: MIT
     section: utils
 
