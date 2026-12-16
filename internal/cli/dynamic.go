@@ -208,8 +208,8 @@ func (app *App) actionCmd() *cobra.Command {
 	var data string
 	cmd := &cobra.Command{
 		Use:   "action <name>",
-		Short: "Run a Flux action (preview unless --yes)",
-		Long: "Run a Flux action of the instance. Every action of its manifest is a subcommand with\n" +
+		Short: "Run a nuxbe action (preview unless --yes)",
+		Long: "Run a nuxbe action of the instance. Every action of its manifest is a subcommand with\n" +
 			"flags from its rules; any action also works generically with --data.\n" +
 			"Without --yes the instance only validates the data and nothing is changed.",
 		Example: `  nuxbe action contact.update --id 42 --customer-number C-100
